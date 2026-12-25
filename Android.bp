@@ -1,0 +1,17 @@
+// Copyright (C) 2026 YorokobiMaster
+// SPDX-License-Identifier: Apache-2.0
+
+license {
+    name: "wake-gestures-license",
+    license_kinds: ["SPDX-license-identifier-Apache-2.0"],
+    license_text: ["LICENSE"],
+    visibility: [":__subpackages__"],
+}
+
+java_library {
+    name: "wake-gestures-core",
+    licenses: ["wake-gestures-license"],
+    srcs: ["src/**/*.java"],
+    installable: false,
+    platform_apis: true,
+}
