@@ -15,6 +15,7 @@ public interface GestureDevice {
     /** Run onClear once if uncovered, either immediately or after a sensor sample. */
     void checkPocket(Runnable onClear);
 
+    /** End a pending sample without running its onClear callback. */
     default void cancelPocketCheck() {}
 
     /** The device owns replay on reconnect. Return false if a connected device rejected it. */

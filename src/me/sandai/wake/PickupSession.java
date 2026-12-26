@@ -3,58 +3,74 @@
 
 package me.sandai.wake;
 
-/** A pickup wake can authorize put-down only within the same locked screen session. */
-final class PickupSession {
-    enum Action { IGNORE, CHECK_POCKET, WAKE, PULSE, SLEEP }
+import android.app.ActivityManager;
+import android.content.Context;
+import android.content.Intent;
+import android.os.PowerManager;
+import android.os.SystemClock;
+import android.os.UserHandle;
 
+/** Only a pickup wake can authorize put-down in the same locked screen session. */
+final class PickupSession {
+    private final Context mContext;
     private final GestureDevice mDevice;
+    private final PowerManager mPower;
+    private final String mWakeReason;
     private int mUser;
     private long mSince;
     private boolean mPickupWake;
 
-    PickupSession(GestureDevice device) {
+    PickupSession(Context context, GestureDevice device, String wakeReason) {
+        mContext = context;
         mDevice = device;
+        mPower = context.getSystemService(PowerManager.class);
+        mWakeReason = wakeReason;
     }
 
     int user() {
         return mUser;
     }
 
-    void reset(int user, long now) {
+    void reset(int user) {
         mUser = user;
         mPickupWake = false;
-        listeningSince(now);
+        mSince = SystemClock.elapsedRealtimeNanos();
     }
 
-    void listeningSince(long now) {
-        mSince = now;
-    }
-
-    boolean shouldListen(int currentUser, boolean interactive) {
-        if (currentUser != mUser) return false;
-        return interactive ? mPickupWake && mDevice.canPutDown(mUser)
+    boolean shouldListen() {
+        return mPower.isInteractive() ? mPickupWake && mDevice.canPutDown(mUser)
                 : mDevice.pickupEnabled(mUser);
     }
 
-    Action onReading(int currentUser, boolean interactive, long timestamp, float value) {
-        if (timestamp < mSince || !shouldListen(currentUser, interactive)) return Action.IGNORE;
-        if (!interactive && value == 1f) return Action.CHECK_POCKET;
-        if (interactive && (value == 0f || value == 2f)) {
-            mPickupWake = false;
-            return Action.SLEEP;
-        }
-        return Action.IGNORE;
+    void cancelPocketCheck() {
+        if (!mPickupWake) mDevice.cancelPocketCheck();
     }
 
-    Action onClear(int currentUser, boolean interactive, long timestamp, long now) {
-        // The user, setting or display may have changed during a proximity check.
-        if (interactive || timestamp < mSince || !shouldListen(currentUser, false)) {
-            return Action.IGNORE;
+    void onReading(long timestamp, float value) {
+        if (timestamp < mSince) return;
+        if (value == 1f && !mPickupWake) {
+            mDevice.checkPocket(this::onClear);
+        } else if (value == 2f && mPickupWake && mPower.isInteractive()
+                && mUser == ActivityManager.getCurrentUser() && mDevice.canPutDown(mUser)) {
+            mPickupWake = false;
+            mPower.goToSleep(SystemClock.uptimeMillis());
         }
-        if (mDevice.pulseOnPickup(mUser)) return Action.PULSE;
+    }
+
+    private void onClear() {
+        // The screen, user or setting can change while proximity is sampling.
+        if (mPower.isInteractive() || mUser != ActivityManager.getCurrentUser()) return;
+        // AmbientDisplayConfiguration already checks pickupEnabled for a pulse.
+        if (mDevice.pulseOnPickup(mUser)) {
+            mContext.sendBroadcastAsUser(new Intent("com.android.systemui.doze.pulse")
+                    .setPackage("com.android.systemui"), UserHandle.of(mUser));
+            return;
+        }
+        if (!mDevice.pickupEnabled(mUser)) return;
+
         mPickupWake = true;
-        // Do not interpret a queued pre-wake value as a put-down.
-        mSince = now;
-        return Action.WAKE;
+        // Dash keeps the listener across wake. Ignore put-downs queued before it.
+        mSince = SystemClock.elapsedRealtimeNanos();
+        mPower.wakeUp(SystemClock.uptimeMillis(), PowerManager.WAKE_REASON_GESTURE, mWakeReason);
     }
 }

@@ -14,24 +14,20 @@ import android.hardware.Sensor;
 import android.hardware.SensorEvent;
 import android.hardware.SensorEventListener;
 import android.hardware.SensorManager;
+import android.net.Uri;
 import android.os.Handler;
-import android.os.PowerManager;
-import android.os.SystemClock;
 import android.os.UserHandle;
 import android.provider.Settings;
-import android.util.Log;
+
+import java.util.Collection;
 
 /** Process-lifetime controller. Call start, switchUser and refresh on the supplied handler. */
 public final class WakeGestures implements SensorEventListener {
-    private static final String TAG = "WakeGestures";
-
     private final Context mContext;
     private final Handler mHandler;
     private final GestureDevice mDevice;
     private final SensorManager mSensors;
-    private final PowerManager mPower;
     private final Sensor mPickup;
-    private final String mWakeReason;
     private final PickupSession mSession;
     private boolean mListening;
 
@@ -41,10 +37,8 @@ public final class WakeGestures implements SensorEventListener {
         mHandler = handler;
         mDevice = device;
         mSensors = context.getSystemService(SensorManager.class);
-        mPower = context.getSystemService(PowerManager.class);
         mPickup = pickup;
-        mWakeReason = wakeReason;
-        mSession = new PickupSession(device);
+        mSession = new PickupSession(context, device, wakeReason);
     }
 
     public void start(int userId, String... pickupSettings) {
@@ -52,14 +46,15 @@ public final class WakeGestures implements SensorEventListener {
         resolver.registerContentObserver(Settings.Secure.getUriFor(Settings.Secure.DOUBLE_TAP_TO_WAKE),
                 false, new ContentObserver(mHandler) {
                     @Override
-                    public void onChange(boolean selfChange) {
-                        applyDoubleTap();
+                    public void onChange(boolean selfChange, Collection<Uri> uris, int flags,
+                            int userId) {
+                        if (userId == mSession.user()) applyDoubleTap();
                     }
                 }, UserHandle.USER_ALL);
         ContentObserver observer = new ContentObserver(mHandler) {
             @Override
-            public void onChange(boolean selfChange) {
-                updateListening();
+            public void onChange(boolean selfChange, Collection<Uri> uris, int flags, int userId) {
+                if (userId == mSession.user()) updateListening(userId, false);
             }
         };
         for (String key : pickupSettings) {
@@ -72,35 +67,27 @@ public final class WakeGestures implements SensorEventListener {
         mContext.registerReceiverAsUser(new BroadcastReceiver() {
             @Override
             public void onReceive(Context context, Intent intent) {
-                if (Intent.ACTION_USER_PRESENT.equals(intent.getAction())
+                String action = intent.getAction();
+                if (Intent.ACTION_USER_PRESENT.equals(action)
                         && getSendingUserId() != mSession.user()) return;
-                if (!Intent.ACTION_SCREEN_ON.equals(intent.getAction())) {
-                    resetPickup(mSession.user());
-                }
-                updateListening();
+                updateListening(mSession.user(), !Intent.ACTION_SCREEN_ON.equals(action));
             }
         }, UserHandle.ALL, filter, null, mHandler, Context.RECEIVER_EXPORTED);
         switchUser(userId);
     }
 
     public void switchUser(int userId) {
-        resetPickup(userId);
+        updateListening(userId, true);
         refresh("user-" + userId);
     }
 
-    private void resetPickup(int userId) {
-        mDevice.cancelPocketCheck();
-        mSession.reset(userId, SystemClock.elapsedRealtimeNanos());
-    }
-
-    private void updateListening() {
+    private void updateListening(int user, boolean reset) {
+        if (reset) mSession.reset(user);
         if (mPickup == null) return;
-        boolean interactive = mPower.isInteractive();
-        boolean listen = mSession.shouldListen(ActivityManager.getCurrentUser(), interactive);
-        if (interactive || !listen) mDevice.cancelPocketCheck();
+        boolean listen = mSession.shouldListen();
+        if (mListening && (reset || !listen)) mSession.cancelPocketCheck();
         if (listen == mListening) return;
         if (listen) {
-            mSession.listeningSince(SystemClock.elapsedRealtimeNanos());
             mListening = mSensors.registerListener(this, mPickup,
                     SensorManager.SENSOR_DELAY_NORMAL, mHandler);
         } else {
@@ -111,45 +98,14 @@ public final class WakeGestures implements SensorEventListener {
 
     @Override
     public void onSensorChanged(SensorEvent event) {
-        // SensorEvent is pooled. Retain only the original timestamp for delayed checks.
-        long timestamp = event.timestamp;
-        switch (mSession.onReading(ActivityManager.getCurrentUser(), mPower.isInteractive(),
-                timestamp, event.values[0])) {
-            case CHECK_POCKET:
-                mDevice.checkPocket(() -> onClear(timestamp));
-                break;
-            case SLEEP:
-                mPower.goToSleep(SystemClock.uptimeMillis());
-                break;
-            default:
-                break;
-        }
+        mSession.onReading(event.timestamp, event.values[0]);
     }
 
     @Override
     public void onAccuracyChanged(Sensor sensor, int accuracy) {}
 
-    private void onClear(long timestamp) {
-        if (!mListening) return;
-        switch (mSession.onClear(ActivityManager.getCurrentUser(), mPower.isInteractive(),
-                timestamp, SystemClock.elapsedRealtimeNanos())) {
-            case WAKE:
-                mPower.wakeUp(SystemClock.uptimeMillis(), PowerManager.WAKE_REASON_GESTURE,
-                        mWakeReason);
-                updateListening();
-                break;
-            case PULSE:
-                mContext.sendBroadcastAsUser(new Intent("com.android.systemui.doze.pulse")
-                        .setPackage("com.android.systemui"), UserHandle.of(mSession.user()));
-                break;
-            default:
-                break;
-        }
-    }
-
     /** Replay the active user's setting even if the driver lost state without a settings change. */
     public void refresh(String reason) {
-        updateListening();
         applyDoubleTap();
         mDevice.syncOtherTouchModes(reason);
     }
@@ -159,8 +115,6 @@ public final class WakeGestures implements SensorEventListener {
         if (userId != ActivityManager.getCurrentUser()) return;
         boolean enabled = Settings.Secure.getIntForUser(mContext.getContentResolver(),
                 Settings.Secure.DOUBLE_TAP_TO_WAKE, 0, userId) != 0;
-        if (!mDevice.setDoubleTap(enabled)) {
-            Log.w(TAG, "Cannot set double tap for user " + userId);
-        }
+        mDevice.setDoubleTap(enabled);
     }
 }
