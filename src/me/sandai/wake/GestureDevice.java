@@ -24,5 +24,5 @@ public interface GestureDevice {
     /** End a pending sample without running its onClear callback. */
     default void cancelPocketCheck() {}
 
-    void setTouchMode(int mode, int value);
+    void syncTouchMode();
 }

@@ -6,6 +6,8 @@
 
 package me.sandai.wake;
 
+import static me.sandai.touchfeature.TouchPanel.NON_UI;
+
 import android.app.ActivityManager;
 import android.app.AppOpsManager;
 import android.app.Application;
@@ -16,35 +18,23 @@ import android.content.BroadcastReceiver;
 import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
+import android.hardware.Sensor;
+import android.hardware.SensorEvent;
+import android.hardware.SensorEventListener;
+import android.hardware.SensorManager;
 import android.os.Handler;
 import android.os.HandlerThread;
 import android.os.PowerManager;
 import android.os.SystemClock;
 import android.os.UserHandle;
+import android.util.Log;
 
-public final class WakeApplication extends Application implements GestureDevice {
-    private static final String TAG = "WakeGestures";
-    private static final int NON_UI = 17;
-    private static final long RETRY_DELAY_MILLIS = 1000;
+public final class WakeApplication extends Application implements GestureDevice, SensorEventListener {
+    private static final int NONUI_SENSOR_TYPE = 33171027;
 
-    private Handler mHandler;
     private WakeSettings mSettings;
-    private PocketController mPocketController;
     private WakeGestures mGestures;
-    private int mTouchFd = -1;
-
-    private final BroadcastReceiver mUserReceiver = new BroadcastReceiver() {
-        @Override
-        public void onReceive(Context context, Intent intent) {
-            int user = ActivityManager.getCurrentUser();
-            if (Intent.ACTION_USER_SWITCHED.equals(intent.getAction())) {
-                mSettings.migrate(user);
-                mGestures.switchUser(user);
-            } else if (intent.getIntExtra(Intent.EXTRA_USER_HANDLE, UserHandle.USER_NULL) == user) {
-                mSettings.migrate(user);
-            }
-        }
-    };
+    private int mNonUi;
 
     @Override
     public void onCreate() {
@@ -55,51 +45,28 @@ public final class WakeApplication extends Application implements GestureDevice 
                 || !getPackageName().equals(Application.getProcessName())) {
             return;
         }
-        System.loadLibrary("wake_touch_jni");
-
-        HandlerThread handlerThread = new HandlerThread(TAG);
-        handlerThread.start();
-        mHandler = new Handler(handlerThread.getLooper());
-        mHandler.post(this::startGestures);
+        HandlerThread thread = new HandlerThread("WakeGestures");
+        thread.start();
+        Handler handler = thread.getThreadHandler();
+        handler.post(() -> startGestures(handler));
     }
 
-    private void startGestures() {
+    private void startGestures(Handler handler) {
         mSettings = new WakeSettings(this);
-        mPocketController = new PocketController(this, mHandler, this::applyNonUiMode);
-        mGestures = new WakeGestures(this, mHandler, this, getPackageName() + ":pickup");
-
-        IntentFilter filter = new IntentFilter();
-        filter.addAction(Intent.ACTION_USER_SWITCHED);
-        filter.addAction(Intent.ACTION_USER_UNLOCKED);
-        registerReceiverAsUser(mUserReceiver, UserHandle.ALL, filter,
-                null, mHandler, Context.RECEIVER_EXPORTED);
-
-        int user = ActivityManager.getCurrentUser();
-        mSettings.migrate(user);
-        mGestures.start(user, mSettings.pickup, mSettings.putDown);
-
-        new Thread(this::watchTouch, TAG + "-TouchState").start();
-    }
-
-    private void watchTouch() {
-        while (!Thread.currentThread().isInterrupted()) {
-            int fd = nativeOpenTouch();
-            if (fd >= 0) {
-                mHandler.post(() -> {
-                    mTouchFd = fd;
-                    syncTouch();
-                });
-                while (nativeWaitForResume(fd)) {
-                    mHandler.post(this::syncTouch);
-                }
-                // Poll has stopped. Serialize close with outstanding writes on the handler.
-                mHandler.post(() -> {
-                    mTouchFd = -1;
-                    nativeCloseTouch(fd);
-                });
-            }
-            SystemClock.sleep(RETRY_DELAY_MILLIS);
+        mGestures = new WakeGestures(this, handler, this, getPackageName() + ":pickup");
+        SensorManager sensors = getSystemService(SensorManager.class);
+        if (!sensors.registerListener(this, sensors.getDefaultSensor(NONUI_SENSOR_TYPE, true),
+                SensorManager.SENSOR_DELAY_GAME, handler)) {
+            Log.w("WakeGestures", "Cannot register NonUI sensor");
         }
+        registerReceiverAsUser(new BroadcastReceiver() {
+            @Override
+            public void onReceive(Context context, Intent intent) {
+                mGestures.switchUser(ActivityManager.getCurrentUser());
+            }
+        }, UserHandle.ALL, new IntentFilter(Intent.ACTION_USER_SWITCHED), null, handler,
+                Context.RECEIVER_EXPORTED);
+        mGestures.start(ActivityManager.getCurrentUser(), mSettings.pickup, mSettings.putDown);
     }
 
     @Override
@@ -150,25 +117,23 @@ public final class WakeApplication extends Application implements GestureDevice 
 
     @Override
     public void checkPocket(Runnable onClear) {
-        if (mPocketController.mode() == 0) onClear.run();
+        if (mNonUi == 0) onClear.run();
     }
 
     @Override
-    public void setTouchMode(int mode, int value) {
-        if (mTouchFd >= 0) nativeSetTouchMode(mTouchFd, mode, value);
+    public void onSensorChanged(SensorEvent event) {
+        // Both pocket states suppress taps; only state 2 also suppresses FOD.
+        float value = event.values[0];
+        if (value == mNonUi || (value != 0f && value != 1f && value != 2f)) return;
+        mNonUi = (int) value;
+        syncTouchMode();
     }
 
-    private void syncTouch() {
-        mGestures.syncTaps();
-        applyNonUiMode(mPocketController.mode());
-    }
+    @Override
+    public void onAccuracyChanged(Sensor sensor, int accuracy) {}
 
-    private void applyNonUiMode(int mode) {
-        setTouchMode(NON_UI, mode);
+    @Override
+    public void syncTouchMode() {
+        mGestures.setTouchMode(NON_UI, mNonUi);
     }
-
-    private static native int nativeOpenTouch();
-    private static native void nativeCloseTouch(int fd);
-    private static native boolean nativeWaitForResume(int fd);
-    private static native void nativeSetTouchMode(int fd, int mode, int value);
 }

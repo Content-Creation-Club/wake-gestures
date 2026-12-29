@@ -25,15 +25,4 @@ final class WakeSettings {
     boolean setEnabled(String key, int user, boolean enabled) {
         return Settings.Secure.putIntForUser(mResolver, key, enabled ? 1 : 0, user);
     }
-
-    void migrate(int user) {
-        String oldKey = Settings.Secure.DOZE_PICK_UP_GESTURE;
-        if (Settings.Secure.getStringForUser(mResolver, pickup, user) == null) {
-            int value = Settings.Secure.getIntForUser(mResolver, oldKey, 1, user);
-            if (!Settings.Secure.putIntForUser(mResolver, pickup, value, user)) return;
-        }
-        if (Settings.Secure.getStringForUser(mResolver, oldKey, user) != null) {
-            Settings.Secure.putStringForUser(mResolver, oldKey, null, user);
-        }
-    }
 }

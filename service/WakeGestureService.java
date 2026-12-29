@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 package me.sandai.gestures;
 
+import static me.sandai.touchfeature.TouchPanel.FOD_ENABLE;
+
 import android.app.ActivityManager;
 import android.content.Context;
 import android.hardware.Sensor;
@@ -28,7 +30,7 @@ public final class WakeGestureService extends SystemService implements GestureDe
     private static final int PROXIMITY_TIMEOUT_MS = 400;
 
     private Handler mHandler;
-    private TouchFeature mTouch;
+    private boolean mFingerprintActive;
     private WakeGestures mGestures;
     private PowerManager.WakeLock mProximityLock;
     private SensorManager mSensors;
@@ -45,25 +47,26 @@ public final class WakeGestureService extends SystemService implements GestureDe
         Context context = getContext();
         HandlerThread thread = new HandlerThread("WakeGestures");
         thread.start();
-        mHandler = new Handler(thread.getLooper());
+        mHandler = thread.getThreadHandler();
         mProximityLock = context.getSystemService(PowerManager.class)
                 .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "WakeGestures:prox");
-        mProximityLock.setReferenceCounted(false);
         mSensors = context.getSystemService(SensorManager.class);
         mProximity = mSensors.getDefaultSensor(Sensor.TYPE_PROXIMITY);
         mAmbient = new AmbientDisplayConfiguration(context);
         mGestures = new WakeGestures(context, mHandler, this, "WakeGestures:pickup");
-        mTouch = new TouchFeature();
-        mHandler.post(() -> {
-            mGestures.start(ActivityManager.getCurrentUser(), Settings.Secure.DOZE_PICK_UP_GESTURE);
-            mTouch.watch(mHandler, mGestures::syncTaps);
-        });
+        mHandler.post(() -> mGestures.start(ActivityManager.getCurrentUser(),
+                Settings.Secure.DOZE_PICK_UP_GESTURE));
 
         context.getSystemService(FingerprintManager.class).registerBiometricStateListener(
                 new BiometricStateListener() {
                     @Override
                     public void onStateChanged(int state) {
-                        mHandler.post(() -> mTouch.setFingerprintActive(state != STATE_IDLE));
+                        mHandler.post(() -> {
+                            boolean active = state != STATE_IDLE;
+                            if (mFingerprintActive == active) return;
+                            mFingerprintActive = active;
+                            syncTouchMode();
+                        });
                     }
                 });
     }
@@ -74,8 +77,9 @@ public final class WakeGestureService extends SystemService implements GestureDe
     }
 
     @Override
-    public void setTouchMode(int mode, int value) {
-        mTouch.setMode(mode, value);
+    public void syncTouchMode() {
+        // The fingerprint daemon, not the biometric session, owns the authentication result.
+        mGestures.setTouchMode(FOD_ENABLE, mFingerprintActive ? 1 : 0);
     }
 
     @Override
@@ -135,14 +139,13 @@ public final class WakeGestureService extends SystemService implements GestureDe
 
         @Override
         public void run() {
-            if (mCheck == this) cancelPocketCheck();
+            cancelPocketCheck();
         }
 
         @Override
         public void onSensorChanged(SensorEvent event) {
             // An active on-change sensor replays its current value with its original timestamp.
-            // Match the listener and bound delivery time, not the age of that value.
-            if (mCheck != this) return;
+            // Bound delivery time, not the age of that value.
             boolean timely = SystemClock.elapsedRealtimeNanos() - mStarted
                     < PROXIMITY_TIMEOUT_MS * 1_000_000L;
             boolean far = event.values[0] >= Math.min(5f, mProximity.getMaximumRange());

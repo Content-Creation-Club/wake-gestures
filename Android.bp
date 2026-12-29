@@ -5,55 +5,29 @@ license {
     name: "wake-gestures-license",
     license_kinds: ["SPDX-license-identifier-Apache-2.0"],
     license_text: ["LICENSE"],
-    visibility: [":__subpackages__"],
 }
 
 java_library {
     name: "wake-gestures-core",
     licenses: ["wake-gestures-license"],
-    srcs: ["src/**/*.java"],
-    libs: ["touchfeature-client"],
-    installable: false,
-    platform_apis: true,
-}
-
-filegroup {
-    name: "wake-key-handler",
-    licenses: ["wake-gestures-license"],
-    srcs: ["keyhandler/SingleTap.java"] + select(soong_config_variable("wake_gestures", "key_handler"), {
+    srcs: [
+        "src/**/*.java",
+        "keyhandler/SingleTap.java",
+    ] + select(soong_config_variable("wake_gestures", "key_handler"), {
         any @ handler: [":" + handler],
         default: ["keyhandler/TapHandler.java"],
     }),
+    libs: ["touchfeature-hal"],
 }
 
 filegroup {
     name: "wake-gestures-app",
     licenses: ["wake-gestures-license"],
-    srcs: [
-        "app/*.java",
-        ":wake-key-handler",
-    ],
+    srcs: ["app/*.java"],
 }
 
 filegroup {
     name: "wake-gestures-ambient",
     licenses: ["wake-gestures-license"],
-    srcs: [
-        "service/*.java",
-        ":wake-key-handler",
-    ],
-}
-
-cc_library_shared {
-    name: "libwake_touch_jni",
-    licenses: ["wake-gestures-license"],
-    srcs: ["app/Touch.cpp"],
-    shared_libs: ["liblog"],
-    header_libs: ["jni_headers"],
-    cflags: [
-        "-Wall",
-        "-Wextra",
-        "-Werror",
-    ],
-    system_ext_specific: true,
+    srcs: ["service/*.java"],
 }

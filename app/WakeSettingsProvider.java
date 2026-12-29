@@ -20,7 +20,6 @@ public final class WakeSettingsProvider extends EntriesProvider {
     @Override
     protected List<? extends EntryController> createEntryControllers() {
         mSettings = new WakeSettings(getContext());
-        mSettings.migrate(getContext().getUserId());
         return List.of(
                 new WakeSwitchController(mSettings.pickup,
                         R.string.pickup_wake_title, R.string.pickup_wake_summary, -10),
@@ -30,15 +29,18 @@ public final class WakeSettingsProvider extends EntriesProvider {
 
     private final class WakeSwitchController extends EntryController implements ProviderSwitch {
         private final String mKey;
-        private final int mTitle;
-        private final int mSummary;
-        private final int mOrder;
+        private final MetaData mMetaData;
 
         WakeSwitchController(String key, int title, int summary, int order) {
             mKey = key;
-            mTitle = title;
-            mSummary = summary;
-            mOrder = order;
+            mMetaData = new MetaData("com.android.settings.category.ia.display") {
+                @Override
+                protected Bundle build() {
+                    Bundle bundle = super.build();
+                    bundle.putString("com.android.settings.group_key", "category_other");
+                    return bundle;
+                }
+            }.setOrder(order).setTitle(title).setSummary(summary);
         }
 
         @Override
@@ -48,17 +50,7 @@ public final class WakeSettingsProvider extends EntriesProvider {
 
         @Override
         protected MetaData getMetaData() {
-            return new MetaData("com.android.settings.category.ia.display") {
-                @Override
-                protected Bundle build() {
-                    Bundle bundle = super.build();
-                    bundle.putString("com.android.settings.group_key", "category_other");
-                    return bundle;
-                }
-            }
-                    .setOrder(mOrder)
-                    .setTitle(mTitle)
-                    .setSummary(mSummary);
+            return mMetaData;
         }
 
         @Override

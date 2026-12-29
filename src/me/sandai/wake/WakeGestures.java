@@ -19,9 +19,14 @@ import android.hardware.SensorManager;
 import android.net.Uri;
 import android.os.Handler;
 import android.os.PowerManager;
+import android.os.RemoteException;
 import android.os.SystemClock;
 import android.os.UserHandle;
 import android.provider.Settings;
+import android.util.Log;
+
+import me.sandai.touchfeature.TouchClient;
+import me.sandai.touchfeature.TouchPanel;
 
 import java.util.Collection;
 
@@ -37,6 +42,7 @@ public final class WakeGestures implements SensorEventListener {
     private final Sensor mPickup;
     private final Sensor mCover;
     private final PickupSession mSession;
+    private TouchPanel mPanel;
     private boolean mListening;
     private boolean mCoverListening;
     private long mCoverSince;
@@ -46,9 +52,7 @@ public final class WakeGestures implements SensorEventListener {
         mHandler = handler;
         mDevice = device;
         mSensors = context.getSystemService(SensorManager.class);
-        // SystemUI owns the standard one-shot sensor.
-        mPickup = mSensors.getDefaultSensor(Sensor.TYPE_PICK_UP_GESTURE) == null
-                ? mSensors.getDefaultSensor(PICKUP, true) : null;
+        mPickup = mSensors.getDefaultSensor(PICKUP, true);
         mCover = mSensors.getDefaultSensor(LARGE_AREA_TOUCH);
         mSession = new PickupSession(context, device, wakeReason);
     }
@@ -72,6 +76,15 @@ public final class WakeGestures implements SensorEventListener {
             }
         }, UserHandle.ALL, filter, null, mHandler, Context.RECEIVER_EXPORTED);
         updateListening(userId, true);
+        try {
+            TouchClient.watch(mHandler, panel -> {
+                mPanel = panel;
+                mDevice.syncTouchMode();
+                syncTaps();
+            });
+        } catch (RemoteException e) {
+            Log.w("WakeGestures", "Cannot watch TouchFeature", e);
+        }
     }
 
     private void observe(String key, Runnable changed) {
@@ -94,11 +107,9 @@ public final class WakeGestures implements SensorEventListener {
         if (reset) mSession.reset(user);
         boolean interactive = mContext.getSystemService(PowerManager.class).isInteractive();
         boolean keyguard = interactive && mDevice.keyguardVisible();
-        boolean cover = mCover != null && keyguard;
-        if (cover && (!mCoverListening || reset)) mCoverSince = SystemClock.elapsedRealtimeNanos();
-        if (cover != mCoverListening) mCoverListening = listen(mCover, cover);
+        if (keyguard && (!mCoverListening || reset)) mCoverSince = SystemClock.elapsedRealtimeNanos();
+        if (keyguard != mCoverListening) mCoverListening = listen(mCover, keyguard);
 
-        if (mPickup == null) return;
         boolean pickup = interactive ? keyguard && mSession.listenForPutDown()
                 : mDevice.pickupEnabled(user);
         if (mListening && (reset || !pickup)) mDevice.cancelPocketCheck();
@@ -126,7 +137,7 @@ public final class WakeGestures implements SensorEventListener {
     @Override
     public void onAccuracyChanged(Sensor sensor, int accuracy) {}
 
-    public void syncTaps() {
+    private void syncTaps() {
         applyTap(DOUBLE_TAP);
         applyTap(AOD_ENABLE);
     }
@@ -137,6 +148,16 @@ public final class WakeGestures implements SensorEventListener {
         boolean enabled = mode == AOD_ENABLE ? Doze.tapEnabled(mContext, user)
                 : Settings.Secure.getIntForUser(mContext.getContentResolver(),
                         Settings.Secure.DOUBLE_TAP_TO_WAKE, 0, user) != 0;
-        mDevice.setTouchMode(mode, enabled ? 1 : 0);
+        setTouchMode(mode, enabled ? 1 : 0);
+    }
+
+    public void setTouchMode(int mode, int value) {
+        if (mPanel == null) return;
+        try {
+            int status = mPanel.command(mode, value);
+            if (status != 0) Log.w("WakeGestures", "Touch mode " + mode + " rejected: " + status);
+        } catch (RemoteException e) {
+            Log.w("WakeGestures", "Cannot set touch mode " + mode, e);
+        }
     }
 }
