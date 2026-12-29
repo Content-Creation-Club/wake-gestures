@@ -43,8 +43,9 @@ final class PickupSession {
         if (timestamp < mSince) return;
         if (value == 1f && !mPickupWake) {
             mDevice.checkPocket(this::onClear);
-        } else if ((value == 0f || value == 2f) && listenForPutDown()) {
-            sleepOnKeyguard();
+        } else if (value == 0f || value == 2f) {
+            mDevice.cancelPocketCheck();
+            if (listenForPutDown()) sleepOnKeyguard();
         }
     }
 
@@ -65,9 +66,8 @@ final class PickupSession {
         }
         if (!mDevice.pickupEnabled(mUser)) return;
 
-        mPickupWake = true;
         // Ignore put-downs queued before this wake.
         mSince = SystemClock.elapsedRealtimeNanos();
-        mPower.wakeUp(SystemClock.uptimeMillis(), PowerManager.WAKE_REASON_GESTURE, mWakeReason);
+        mPickupWake = mDevice.wakeOnPickup(mPower, mWakeReason);
     }
 }

@@ -3,11 +3,16 @@
 
 package me.sandai.wake;
 
+import android.os.PowerManager;
+
 /** Device capabilities. Calls and asynchronous completions run on the gesture handler. */
 public interface GestureDevice {
     boolean pickupEnabled(int userId);
 
     default boolean pulseOnPickup(int userId) { return false; }
+
+    /** Return true only if this request woke the device. */
+    boolean wakeOnPickup(PowerManager power, String details);
 
     boolean keyguardVisible();
 

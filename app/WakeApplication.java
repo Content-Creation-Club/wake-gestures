@@ -7,14 +7,18 @@
 package me.sandai.wake;
 
 import android.app.ActivityManager;
+import android.app.AppOpsManager;
 import android.app.Application;
+import android.app.AsyncNotedAppOp;
 import android.app.KeyguardManager;
+import android.app.SyncNotedAppOp;
 import android.content.BroadcastReceiver;
 import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
 import android.os.Handler;
 import android.os.HandlerThread;
+import android.os.PowerManager;
 import android.os.SystemClock;
 import android.os.UserHandle;
 
@@ -101,6 +105,37 @@ public final class WakeApplication extends Application implements GestureDevice 
     @Override
     public boolean pickupEnabled(int userId) {
         return mSettings.enabled(mSettings.pickup, userId);
+    }
+
+    @Override
+    public boolean wakeOnPickup(PowerManager power, String details) {
+        // Only an actual wake transition notes TURN_SCREEN_ON in this Binder reply.
+        AppOpsManager ops = getSystemService(AppOpsManager.class);
+        WakeNote note = new WakeNote();
+        ops.setOnOpNotedCallback(Runnable::run, note,
+                AppOpsManager.OP_NOTED_CALLBACK_FLAG_IGNORE_ASYNC);
+        try {
+            power.wakeUp(SystemClock.uptimeMillis(), PowerManager.WAKE_REASON_LIFT, details);
+            return note.mNoted;
+        } finally {
+            ops.setOnOpNotedCallback(null, null);
+        }
+    }
+
+    private static final class WakeNote extends AppOpsManager.OnOpNotedCallback {
+        private final Thread mCaller = Thread.currentThread();
+        private boolean mNoted;
+
+        @Override
+        public void onNoted(SyncNotedAppOp op) {
+            if (Thread.currentThread() == mCaller
+                    && AppOpsManager.OPSTR_TURN_SCREEN_ON.equals(op.getOp())) {
+                mNoted = true;
+            }
+        }
+
+        @Override public void onSelfNoted(SyncNotedAppOp op) {}
+        @Override public void onAsyncNoted(AsyncNotedAppOp op) {}
     }
 
     @Override

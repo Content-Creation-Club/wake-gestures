@@ -13,6 +13,7 @@ import android.hardware.fingerprint.FingerprintManager;
 import android.os.Handler;
 import android.os.HandlerThread;
 import android.os.PowerManager;
+import android.os.PowerManagerInternal;
 import android.os.SystemClock;
 import android.provider.Settings;
 
@@ -90,6 +91,14 @@ public final class WakeGestureService extends SystemService implements GestureDe
     @Override
     public boolean pulseOnPickup(int userId) {
         return mAmbient.pickupGestureAmbient(userId);
+    }
+
+    @Override
+    public boolean wakeOnPickup(PowerManager power, String details) {
+        long time = SystemClock.uptimeMillis();
+        power.wakeUp(time, PowerManager.WAKE_REASON_LIFT, details);
+        PowerManager.WakeData wake = getLocalService(PowerManagerInternal.class).getLastWakeup();
+        return wake.wakeReason == PowerManager.WAKE_REASON_LIFT && wake.wakeTime == time;
     }
 
     @Override
