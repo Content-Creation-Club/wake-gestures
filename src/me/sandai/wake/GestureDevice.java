@@ -9,8 +9,9 @@ public interface GestureDevice {
 
     default boolean pulseOnPickup(int userId) { return false; }
 
-    /** Only devices with a put-down signal and a locked keyguard may opt in. */
-    default boolean canPutDown(int userId) { return false; }
+    boolean keyguardVisible();
+
+    default boolean putDownEnabled(int userId) { return true; }
 
     /** Run onClear once if uncovered, either immediately or after a sensor sample. */
     void checkPocket(Runnable onClear);
@@ -18,8 +19,5 @@ public interface GestureDevice {
     /** End a pending sample without running its onClear callback. */
     default void cancelPocketCheck() {}
 
-    /** The device owns replay on reconnect. Return false if a connected device rejected it. */
-    boolean setDoubleTap(boolean enabled);
-
-    default void syncOtherTouchModes(String reason) {}
+    void setTouchMode(int mode, int value);
 }

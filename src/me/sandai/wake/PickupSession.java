@@ -5,10 +5,8 @@ package me.sandai.wake;
 
 import android.app.ActivityManager;
 import android.content.Context;
-import android.content.Intent;
 import android.os.PowerManager;
 import android.os.SystemClock;
-import android.os.UserHandle;
 
 /** Only a pickup wake can authorize put-down in the same locked screen session. */
 final class PickupSession {
@@ -37,24 +35,24 @@ final class PickupSession {
         mSince = SystemClock.elapsedRealtimeNanos();
     }
 
-    boolean shouldListen() {
-        return mPower.isInteractive() ? mPickupWake && mDevice.canPutDown(mUser)
-                : mDevice.pickupEnabled(mUser);
-    }
-
-    void cancelPocketCheck() {
-        if (!mPickupWake) mDevice.cancelPocketCheck();
+    boolean listenForPutDown() {
+        return mPickupWake && mDevice.putDownEnabled(mUser);
     }
 
     void onReading(long timestamp, float value) {
         if (timestamp < mSince) return;
         if (value == 1f && !mPickupWake) {
             mDevice.checkPocket(this::onClear);
-        } else if (value == 2f && mPickupWake && mPower.isInteractive()
-                && mUser == ActivityManager.getCurrentUser() && mDevice.canPutDown(mUser)) {
-            mPickupWake = false;
-            mPower.goToSleep(SystemClock.uptimeMillis());
+        } else if ((value == 0f || value == 2f) && listenForPutDown()) {
+            sleepOnKeyguard();
         }
+    }
+
+    void sleepOnKeyguard() {
+        if (!mPower.isInteractive() || !mDevice.keyguardVisible()
+                || mUser != ActivityManager.getCurrentUser()) return;
+        mPickupWake = false;
+        mPower.goToSleep(SystemClock.uptimeMillis());
     }
 
     private void onClear() {
@@ -62,14 +60,13 @@ final class PickupSession {
         if (mPower.isInteractive() || mUser != ActivityManager.getCurrentUser()) return;
         // AmbientDisplayConfiguration already checks pickupEnabled for a pulse.
         if (mDevice.pulseOnPickup(mUser)) {
-            mContext.sendBroadcastAsUser(new Intent("com.android.systemui.doze.pulse")
-                    .setPackage("com.android.systemui"), UserHandle.of(mUser));
+            Doze.pulse(mContext);
             return;
         }
         if (!mDevice.pickupEnabled(mUser)) return;
 
         mPickupWake = true;
-        // Dash keeps the listener across wake. Ignore put-downs queued before it.
+        // Ignore put-downs queued before this wake.
         mSince = SystemClock.elapsedRealtimeNanos();
         mPower.wakeUp(SystemClock.uptimeMillis(), PowerManager.WAKE_REASON_GESTURE, mWakeReason);
     }
