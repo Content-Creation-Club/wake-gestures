@@ -16,70 +16,94 @@ import android.hardware.Sensor;
 import android.hardware.SensorEvent;
 import android.hardware.SensorEventListener;
 import android.hardware.SensorManager;
+import android.hardware.display.AmbientDisplayConfiguration;
 import android.net.Uri;
 import android.os.Handler;
+import android.os.HandlerThread;
 import android.os.PowerManager;
+import android.os.PowerManagerInternal;
 import android.os.RemoteException;
 import android.os.SystemClock;
 import android.os.UserHandle;
 import android.provider.Settings;
 import android.util.Log;
 
+import com.android.server.SystemService;
+import com.android.server.wm.WindowManagerInternal;
+
 import me.sandai.touchfeature.TouchClient;
 import me.sandai.touchfeature.TouchPanel;
 
 import java.util.Collection;
 
-/** Process-lifetime controller. All callbacks run on the gesture handler. */
-public final class WakeGestures implements SensorEventListener {
+/** Shared lock-screen policy for Xiaomi pickup and touch gestures. */
+public abstract class WakeGestures extends SystemService implements SensorEventListener {
     private static final int PICKUP = 33171036;
     private static final int LARGE_AREA_TOUCH = 33171031;
 
-    private final Context mContext;
-    private final Handler mHandler;
-    private final GestureDevice mDevice;
-    private final SensorManager mSensors;
+    protected final SensorManager mSensors;
+    protected Handler mHandler;
+    private final PowerManager mPower;
+    private final AmbientDisplayConfiguration mAmbient;
     private final Sensor mPickup;
     private final Sensor mCover;
-    private final PickupSession mSession;
     private TouchPanel mPanel;
+    private int mUser;
     private boolean mListening;
     private boolean mCoverListening;
+    private boolean mPickupWake;
+    private long mPickupSince;
     private long mCoverSince;
 
-    public WakeGestures(Context context, Handler handler, GestureDevice device, String wakeReason) {
-        mContext = context;
-        mHandler = handler;
-        mDevice = device;
+    protected WakeGestures(Context context) {
+        super(context);
+        mAmbient = new AmbientDisplayConfiguration(context);
+        mPower = context.getSystemService(PowerManager.class);
         mSensors = context.getSystemService(SensorManager.class);
         mPickup = mSensors.getDefaultSensor(PICKUP, true);
         mCover = mSensors.getDefaultSensor(LARGE_AREA_TOUCH);
-        mSession = new PickupSession(context, device, wakeReason);
     }
 
-    public void start(int userId, String... pickupSettings) {
+    protected abstract void initSensors();
+    protected abstract void checkPocket(Runnable onClear);
+    protected void cancelPocketCheck() {}
+    protected abstract void onPanelConnected();
+
+    protected boolean pickupEnabled() {
+        return mAmbient.pickupGestureEnabled(mUser);
+    }
+
+    @Override
+    public final void onStart() {
+        HandlerThread thread = new HandlerThread("WakeGestures");
+        thread.start();
+        mHandler = thread.getThreadHandler();
+        mHandler.post(this::start);
+    }
+
+    private void start() {
+        mUser = ActivityManager.getCurrentUser();
+        initSensors();
         observe(Settings.Secure.DOUBLE_TAP_TO_WAKE, () -> applyTap(DOUBLE_TAP));
         observe(Settings.Secure.DOZE_TAP_SCREEN_GESTURE, () -> applyTap(AOD_ENABLE));
-        for (String key : pickupSettings) {
-            observe(key, () -> updateListening(mSession.user(), false));
-        }
+        observe(Settings.Secure.DOZE_PICK_UP_GESTURE, () -> updateListening(false));
         IntentFilter filter = new IntentFilter(Intent.ACTION_SCREEN_ON);
         filter.addAction(Intent.ACTION_SCREEN_OFF);
         filter.addAction(Intent.ACTION_USER_PRESENT);
-        mContext.registerReceiverAsUser(new BroadcastReceiver() {
+        getContext().registerReceiverAsUser(new BroadcastReceiver() {
             @Override
             public void onReceive(Context context, Intent intent) {
                 String action = intent.getAction();
                 if (Intent.ACTION_USER_PRESENT.equals(action)
-                        && getSendingUserId() != mSession.user()) return;
-                updateListening(mSession.user(), !Intent.ACTION_SCREEN_ON.equals(action));
+                        && getSendingUserId() != mUser) return;
+                updateListening(!Intent.ACTION_SCREEN_ON.equals(action));
             }
         }, UserHandle.ALL, filter, null, mHandler, Context.RECEIVER_EXPORTED);
-        updateListening(userId, true);
+        updateListening(true);
         try {
             TouchClient.watch(mHandler, panel -> {
                 mPanel = panel;
-                mDevice.syncTouchMode();
+                onPanelConnected();
                 syncTaps();
             });
         } catch (RemoteException e) {
@@ -88,31 +112,41 @@ public final class WakeGestures implements SensorEventListener {
     }
 
     private void observe(String key, Runnable changed) {
-        mContext.getContentResolver().registerContentObserver(Settings.Secure.getUriFor(key),
+        getContext().getContentResolver().registerContentObserver(Settings.Secure.getUriFor(key),
                 false, new ContentObserver(mHandler) {
                     @Override
                     public void onChange(boolean selfChange, Collection<Uri> uris, int flags,
                             int userId) {
-                        if (userId == mSession.user()) changed.run();
+                        if (userId == mUser) changed.run();
                     }
                 }, UserHandle.USER_ALL);
     }
 
-    public void switchUser(int userId) {
-        updateListening(userId, true);
-        syncTaps();
+    @Override
+    public final void onUserSwitching(TargetUser from, TargetUser to) {
+        mHandler.post(() -> {
+            mUser = to.getUserIdentifier();
+            updateListening(true);
+            syncTaps();
+        });
     }
 
-    private void updateListening(int user, boolean reset) {
-        if (reset) mSession.reset(user);
-        boolean interactive = mContext.getSystemService(PowerManager.class).isInteractive();
-        boolean keyguard = interactive && mDevice.keyguardVisible();
+    private boolean keyguardVisible() {
+        return getLocalService(WindowManagerInternal.class).isKeyguardShowingAndNotOccluded();
+    }
+
+    private void updateListening(boolean reset) {
+        if (reset) {
+            mPickupWake = false;
+            mPickupSince = SystemClock.elapsedRealtimeNanos();
+        }
+        boolean interactive = mPower.isInteractive();
+        boolean keyguard = interactive && keyguardVisible();
         if (keyguard && (!mCoverListening || reset)) mCoverSince = SystemClock.elapsedRealtimeNanos();
         if (keyguard != mCoverListening) mCoverListening = listen(mCover, keyguard);
 
-        boolean pickup = interactive ? keyguard && mSession.listenForPutDown()
-                : mDevice.pickupEnabled(user);
-        if (mListening && (reset || !pickup)) mDevice.cancelPocketCheck();
+        boolean pickup = interactive ? keyguard && mPickupWake : pickupEnabled();
+        if (mListening && (reset || !pickup)) cancelPocketCheck();
         if (pickup != mListening) mListening = listen(mPickup, pickup);
     }
 
@@ -128,14 +162,45 @@ public final class WakeGestures implements SensorEventListener {
     public void onSensorChanged(SensorEvent event) {
         if (event.sensor == mCover) {
             // An on-change sensor may replay a press from the preceding lock screen.
-            if (event.timestamp >= mCoverSince && event.values[0] == 1f) mSession.sleepOnKeyguard();
-        } else {
-            mSession.onReading(event.timestamp, event.values[0]);
+            if (event.timestamp >= mCoverSince && event.values[0] == 1f) sleepOnKeyguard();
+            return;
+        }
+        if (event.timestamp < mPickupSince) return;
+        float value = event.values[0];
+        if (value == 1f && !mPickupWake) {
+            checkPocket(this::onClear);
+        } else if (value == 0f || value == 2f) {
+            cancelPocketCheck();
+            if (mPickupWake) sleepOnKeyguard();
         }
     }
 
     @Override
     public void onAccuracyChanged(Sensor sensor, int accuracy) {}
+
+    private void sleepOnKeyguard() {
+        if (!mPower.isInteractive() || !keyguardVisible()
+                || mUser != ActivityManager.getCurrentUser()) return;
+        mPickupWake = false;
+        mPower.goToSleep(SystemClock.uptimeMillis());
+    }
+
+    private void onClear() {
+        // The screen, user or setting can change while proximity is sampling.
+        if (mPower.isInteractive() || mUser != ActivityManager.getCurrentUser()) return;
+        if (mAmbient.pickupGestureAmbient(mUser)) {
+            Doze.pulse(getContext());
+            return;
+        }
+        if (!pickupEnabled()) return;
+
+        // Only a pickup that won the wake race can authorize a later put-down.
+        mPickupSince = SystemClock.elapsedRealtimeNanos();
+        long time = SystemClock.uptimeMillis();
+        mPower.wakeUp(time, PowerManager.WAKE_REASON_LIFT, "WakeGestures:pickup");
+        PowerManager.WakeData wake = getLocalService(PowerManagerInternal.class).getLastWakeup();
+        mPickupWake = wake.wakeReason == PowerManager.WAKE_REASON_LIFT && wake.wakeTime == time;
+    }
 
     private void syncTaps() {
         applyTap(DOUBLE_TAP);
@@ -143,15 +208,14 @@ public final class WakeGestures implements SensorEventListener {
     }
 
     private void applyTap(int mode) {
-        int user = mSession.user();
-        if (user != ActivityManager.getCurrentUser()) return;
-        boolean enabled = mode == AOD_ENABLE ? Doze.tapEnabled(mContext, user)
-                : Settings.Secure.getIntForUser(mContext.getContentResolver(),
-                        Settings.Secure.DOUBLE_TAP_TO_WAKE, 0, user) != 0;
+        if (mUser != ActivityManager.getCurrentUser()) return;
+        boolean enabled = mode == AOD_ENABLE ? Doze.tapEnabled(getContext(), mUser)
+                : Settings.Secure.getIntForUser(getContext().getContentResolver(),
+                        Settings.Secure.DOUBLE_TAP_TO_WAKE, 0, mUser) != 0;
         setTouchMode(mode, enabled ? 1 : 0);
     }
 
-    public void setTouchMode(int mode, int value) {
+    protected final void setTouchMode(int mode, int value) {
         if (mPanel == null) return;
         try {
             int status = mPanel.command(mode, value);

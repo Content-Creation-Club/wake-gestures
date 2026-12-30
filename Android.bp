@@ -8,26 +8,14 @@ license {
 }
 
 java_library {
-    name: "wake-gestures-core",
+    name: "wake-gestures",
     licenses: ["wake-gestures-license"],
-    srcs: [
-        "src/**/*.java",
-        "keyhandler/SingleTap.java",
-    ] + select(soong_config_variable("wake_gestures", "key_handler"), {
-        any @ handler: [":" + handler],
-        default: ["keyhandler/TapHandler.java"],
+    srcs: ["src/**/*.java"] + select(soong_config_variable("wake_gestures", "nonui"), {
+        true: ["nonui/WakeGestureService.java"],
+        default: ["proximity/WakeGestureService.java"],
     }),
-    libs: ["touchfeature-hal"],
-}
-
-filegroup {
-    name: "wake-gestures-app",
-    licenses: ["wake-gestures-license"],
-    srcs: ["app/*.java"],
-}
-
-filegroup {
-    name: "wake-gestures-ambient",
-    licenses: ["wake-gestures-license"],
-    srcs: ["service/*.java"],
+    // touchfeature-service already carries the HAL client on the system server classpath.
+    libs: ["services.core", "touchfeature-hal"],
+    system_ext_specific: true,
+    installable: true,
 }

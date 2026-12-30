@@ -3,39 +3,24 @@ package me.sandai.gestures;
 
 import static me.sandai.touchfeature.TouchPanel.FOD_ENABLE;
 
-import android.app.ActivityManager;
 import android.content.Context;
 import android.hardware.Sensor;
 import android.hardware.SensorEvent;
 import android.hardware.SensorEventListener;
 import android.hardware.SensorManager;
 import android.hardware.biometrics.BiometricStateListener;
-import android.hardware.display.AmbientDisplayConfiguration;
 import android.hardware.fingerprint.FingerprintManager;
-import android.os.Handler;
-import android.os.HandlerThread;
 import android.os.PowerManager;
-import android.os.PowerManagerInternal;
 import android.os.SystemClock;
-import android.provider.Settings;
 
-import com.android.server.SystemService;
-import com.android.server.wm.WindowManagerInternal;
-
-import me.sandai.wake.GestureDevice;
 import me.sandai.wake.WakeGestures;
 
-/** Keep touch gestures and the Xiaomi special-reporting pickup sensor in sync with Settings. */
-public final class WakeGestureService extends SystemService implements GestureDevice {
+public final class WakeGestureService extends WakeGestures {
     private static final int PROXIMITY_TIMEOUT_MS = 400;
 
-    private Handler mHandler;
     private boolean mFingerprintActive;
-    private WakeGestures mGestures;
     private PowerManager.WakeLock mProximityLock;
-    private SensorManager mSensors;
     private Sensor mProximity;
-    private AmbientDisplayConfiguration mAmbient;
     private ProximityCheck mCheck;
 
     public WakeGestureService(Context context) {
@@ -43,19 +28,11 @@ public final class WakeGestureService extends SystemService implements GestureDe
     }
 
     @Override
-    public void onStart() {
+    protected void initSensors() {
         Context context = getContext();
-        HandlerThread thread = new HandlerThread("WakeGestures");
-        thread.start();
-        mHandler = thread.getThreadHandler();
         mProximityLock = context.getSystemService(PowerManager.class)
                 .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "WakeGestures:prox");
-        mSensors = context.getSystemService(SensorManager.class);
         mProximity = mSensors.getDefaultSensor(Sensor.TYPE_PROXIMITY);
-        mAmbient = new AmbientDisplayConfiguration(context);
-        mGestures = new WakeGestures(context, mHandler, this, "WakeGestures:pickup");
-        mHandler.post(() -> mGestures.start(ActivityManager.getCurrentUser(),
-                Settings.Secure.DOZE_PICK_UP_GESTURE));
 
         context.getSystemService(FingerprintManager.class).registerBiometricStateListener(
                 new BiometricStateListener() {
@@ -65,48 +42,28 @@ public final class WakeGestureService extends SystemService implements GestureDe
                             boolean active = state != STATE_IDLE;
                             if (mFingerprintActive == active) return;
                             mFingerprintActive = active;
-                            syncTouchMode();
+                            syncFod();
                         });
                     }
                 });
     }
 
     @Override
-    public void onUserSwitching(TargetUser from, TargetUser to) {
-        mHandler.post(() -> mGestures.switchUser(to.getUserIdentifier()));
+    protected void onPanelConnected() {
+        syncFod();
+    }
+
+    private void syncFod() {
+        setTouchMode(FOD_ENABLE, mFingerprintActive ? 1 : 0);
     }
 
     @Override
-    public void syncTouchMode() {
-        // The fingerprint daemon, not the biometric session, owns the authentication result.
-        mGestures.setTouchMode(FOD_ENABLE, mFingerprintActive ? 1 : 0);
+    protected boolean pickupEnabled() {
+        return mProximity != null && super.pickupEnabled();
     }
 
     @Override
-    public boolean keyguardVisible() {
-        return getLocalService(WindowManagerInternal.class).isKeyguardShowingAndNotOccluded();
-    }
-
-    @Override
-    public boolean pickupEnabled(int userId) {
-        return mProximity != null && mAmbient.pickupGestureEnabled(userId);
-    }
-
-    @Override
-    public boolean pulseOnPickup(int userId) {
-        return mAmbient.pickupGestureAmbient(userId);
-    }
-
-    @Override
-    public boolean wakeOnPickup(PowerManager power, String details) {
-        long time = SystemClock.uptimeMillis();
-        power.wakeUp(time, PowerManager.WAKE_REASON_LIFT, details);
-        PowerManager.WakeData wake = getLocalService(PowerManagerInternal.class).getLastWakeup();
-        return wake.wakeReason == PowerManager.WAKE_REASON_LIFT && wake.wakeTime == time;
-    }
-
-    @Override
-    public void checkPocket(Runnable onClear) {
+    protected void checkPocket(Runnable onClear) {
         if (mCheck != null) return;
         mProximityLock.acquire(1000);
         ProximityCheck check = new ProximityCheck(onClear);
@@ -120,7 +77,7 @@ public final class WakeGestureService extends SystemService implements GestureDe
     }
 
     @Override
-    public void cancelPocketCheck() {
+    protected void cancelPocketCheck() {
         ProximityCheck check = mCheck;
         if (check == null) return;
         mCheck = null;

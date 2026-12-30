@@ -13,28 +13,24 @@ import com.android.internal.os.BackgroundThread;
 import com.android.internal.os.DeviceKeyHandler;
 
 /** The panel reports single tap as Linux KEY_GOTO. */
-abstract class SingleTap implements DeviceKeyHandler {
+public final class TapHandler implements DeviceKeyHandler {
     private static final int KEY_GOTO = 354;
     private final Context mContext;
 
-    SingleTap(Context context) {
+    public TapHandler(Context context) {
         mContext = context;
     }
 
     @Override
-    public final KeyEvent handleKeyEvent(KeyEvent event) {
+    public KeyEvent handleKeyEvent(KeyEvent event) {
         if (event.getScanCode() != KEY_GOTO) return event;
         InputDevice device = event.getDevice();
         if (device == null || device.isExternal()
                 || !device.supportsSource(InputDevice.SOURCE_TOUCHSCREEN)) return event;
         if (event.getAction() == KeyEvent.ACTION_DOWN && event.getRepeatCount() == 0) {
-            onTap();
+            BackgroundThread.getHandler().post(this::pulse);
         }
         return null;
-    }
-
-    void onTap() {
-        BackgroundThread.getHandler().post(this::pulse);
     }
 
     private void pulse() {
