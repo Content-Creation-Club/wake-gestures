@@ -101,13 +101,15 @@ public final class WakeGestureService extends WakeGestures {
 
         @Override
         public void onSensorChanged(SensorEvent event) {
-            // An active on-change sensor replays its current value with its original timestamp.
-            // Bound delivery time, not the age of that value.
+            // Pickup can precede the transition from a replayed NEAR to FAR on pocket exit.
+            boolean far = event.values[0] >= Math.min(5f, mProximity.getMaximumRange());
+            if (!far) return;
+
+            // A replayed FAR retains its original timestamp. Bound delivery time instead.
             boolean timely = SystemClock.elapsedRealtimeNanos() - mStarted
                     < PROXIMITY_TIMEOUT_MS * 1_000_000L;
-            boolean far = event.values[0] >= Math.min(5f, mProximity.getMaximumRange());
             cancelPocketCheck();
-            if (timely && far) mOnClear.run();
+            if (timely) mOnClear.run();
         }
 
         @Override
